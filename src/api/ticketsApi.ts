@@ -7,7 +7,7 @@ import type {
   UpdateTicketRequest,
 } from "../types/ticket";
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "";
+const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/$/, "");
 
 export interface ApiErrorPayload {
   timestamp?: string;
@@ -44,21 +44,47 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     return undefined as T;
   }
 
-  const data = await response.json().catch(() => ({}));
+  const contentType = response.headers.get("content-type") ?? "";
+  const isJson = contentType.includes("application/json");
+  const data = isJson ? await response.json().catch(() => ({})) : {};
+
   if (!response.ok) {
-    throw new ApiError({ status: response.status, ...data });
+    throw new ApiError({
+      status: response.status,
+      ...(typeof data === "object" && data !== null ? data : {}),
+      message:
+        (typeof data === "object" && data !== null && "message" in data && data.message) ||
+        (!isJson
+          ? `Expected JSON from ${path}, got ${contentType || "non-JSON"}. Check VITE_API_BASE_URL.`
+          : undefined),
+    });
   }
+
+  if (!isJson) {
+    throw new ApiError({
+      status: response.status,
+      message: `Expected JSON from ${path}, got ${contentType || "non-JSON"}. Check VITE_API_BASE_URL.`,
+    });
+  }
+
   return data as T;
 }
 
 export const ticketsApi = {
-  list(filters: TicketFilters = {}) {
+  async list(filters: TicketFilters = {}) {
     const params = new URLSearchParams();
     if (filters.status) params.set("status", filters.status);
     if (filters.priority) params.set("priority", filters.priority);
     if (filters.type) params.set("type", filters.type);
     const qs = params.toString();
-    return request<TicketResponse[]>(`/api/tickets${qs ? `?${qs}` : ""}`);
+    const data = await request<unknown>(`/api/tickets${qs ? `?${qs}` : ""}`);
+    if (!Array.isArray(data)) {
+      throw new ApiError({
+        status: 502,
+        message: "Unexpected tickets response format (expected an array).",
+      });
+    }
+    return data as TicketResponse[];
   },
   getById(id: string) {
     return request<TicketResponse>(`/api/tickets/${encodeURIComponent(id)}`);
